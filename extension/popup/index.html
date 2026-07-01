@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EchoBridge</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div>
+          <h1>EchoBridge</h1>
+          <p id="serviceStatus">检测本地服务中...</p>
+        </div>
+        <span id="sessionBadge" class="badge">待机</span>
+      </header>
+
+      <section class="section">
+        <label for="sourceLanguage">源语言</label>
+        <select id="sourceLanguage"></select>
+      </section>
+
+      <section class="section">
+        <div class="section-heading">
+          <label for="phraseText">热词</label>
+          <button id="addPhrase" class="icon-button" title="添加热词" type="button">+</button>
+        </div>
+        <div class="phrase-editor">
+          <input id="phraseText" type="text" maxlength="80" placeholder="例如：DashScope" />
+          <input id="phraseWeight" type="number" min="1" max="100" value="90" title="权重" />
+        </div>
+        <ul id="phraseList" class="phrase-list"></ul>
+        <button id="savePhrases" class="secondary" type="button">同步热词</button>
+      </section>
+
+      <section class="actions">
+        <button id="startButton" class="primary" type="button">开始字幕</button>
+        <button id="stopButton" class="secondary" type="button">停止</button>
+      </section>
+
+      <section class="export-grid">
+        <button id="exportJsonl" class="secondary" type="button">导出 JSONL</button>
+        <button id="exportSrt" class="secondary" type="button">导出 SRT</button>
+      </section>
+
+      <p id="message" class="message" role="status"></p>
+    </main>
+    <script type="module" src="./popup.js"></script>
+  </body>
+</html>
+

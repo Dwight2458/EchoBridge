@@ -1,0 +1,29 @@
+export const BACKEND_HTTP = "http://127.0.0.1:8765";
+export const BACKEND_WS = "ws://127.0.0.1:8765/v1/sessions";
+
+export const MESSAGE = Object.freeze({
+  POPUP_GET_STATUS: "ECHOBRIDGE_POPUP_GET_STATUS",
+  POPUP_START: "ECHOBRIDGE_POPUP_START",
+  POPUP_STOP: "ECHOBRIDGE_POPUP_STOP",
+  POPUP_SAVE_PHRASES: "ECHOBRIDGE_POPUP_SAVE_PHRASES",
+  POPUP_EXPORT_HISTORY: "ECHOBRIDGE_POPUP_EXPORT_HISTORY",
+  OFFSCREEN_START: "ECHOBRIDGE_OFFSCREEN_START",
+  OFFSCREEN_STOP: "ECHOBRIDGE_OFFSCREEN_STOP",
+  OFFSCREEN_STATE: "ECHOBRIDGE_OFFSCREEN_STATE",
+  OFFSCREEN_ERROR: "ECHOBRIDGE_OFFSCREEN_ERROR",
+  SUBTITLE_EVENT: "ECHOBRIDGE_SUBTITLE_EVENT",
+  SESSION_STATE: "ECHOBRIDGE_SESSION_STATE",
+  CLEAR_SUBTITLES: "ECHOBRIDGE_CLEAR_SUBTITLES"
+});
+
+export const SOURCE_LANGUAGES = Object.freeze([
+  { code: "auto", label: "自动识别" },
+  { code: "en", label: "英语" },
+  { code: "ja", label: "日语" },
+  { code: "ko", label: "韩语" },
+  { code: "ru", label: "俄语" },
+  { code: "fr", label: "法语" }
+]);
+
+export const DEFAULT_PHRASE_WEIGHT = 90;
+
