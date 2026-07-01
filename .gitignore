@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+coverage/
+*.log
+*.csv
+dist/
+*.zip
+.worktrees/
+
