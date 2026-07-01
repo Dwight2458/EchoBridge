@@ -1,15 +1,22 @@
 import { BACKEND_HTTP, MESSAGE } from "./shared/constants.js";
+import {
+  DEFAULT_SESSION,
+  cacheHealthPayload,
+  normalizeSession,
+  resolveHealthStatus
+} from "./shared/runtime-state.js";
 import { makeExportFilename } from "./shared/subtitle-state.js";
 
 const OFFSCREEN_URL = "offscreen/offscreen.html";
+const STORAGE_KEYS = Object.freeze({
+  session: "echobridge.session",
+  health: "echobridge.health"
+});
 
-let activeSession = {
-  running: false,
-  tabId: null,
-  sourceLanguage: "auto",
-  phraseId: null,
-  lastError: null
-};
+let activeSession = { ...DEFAULT_SESSION };
+let stateReady = restoreState().catch((error) => {
+  console.warn("[EchoBridge] Failed to restore extension state.", error);
+});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   handleMessage(message, sender)
@@ -22,6 +29,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 async function handleMessage(message, sender) {
+  await stateReady;
   switch (message?.type) {
     case MESSAGE.POPUP_GET_STATUS:
       return getStatus();
@@ -45,7 +53,16 @@ async function handleMessage(message, sender) {
 }
 
 async function getStatus() {
-  const health = await fetchHealth();
+  await reconcileSessionWithOffscreen();
+  const liveHealth = await fetchHealth();
+  if (liveHealth.ok) {
+    await persistHealth(liveHealth);
+  }
+  const health = resolveHealthStatus({
+    liveHealth,
+    cachedHealth: await readStoredHealth(),
+    allowCached: activeSession.running
+  });
   return {
     ok: true,
     health,
@@ -63,25 +80,26 @@ async function startSession(message) {
   await ensureOffscreenDocument();
 
   const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-  activeSession = {
+  const nextSession = normalizeSession({
     running: true,
     tabId: tab.id,
     sourceLanguage: message.sourceLanguage || "auto",
     phraseId: message.phraseId || null,
     lastError: null
-  };
+  });
 
   await chrome.runtime.sendMessage({
     type: MESSAGE.OFFSCREEN_START,
     streamId,
-    sourceLanguage: activeSession.sourceLanguage,
-    phraseId: activeSession.phraseId
+    sourceLanguage: nextSession.sourceLanguage,
+    phraseId: nextSession.phraseId
   });
+  await setActiveSession(nextSession);
 
   await sendToTab(tab.id, {
     type: MESSAGE.SESSION_STATE,
     running: true,
-    sourceLanguage: activeSession.sourceLanguage
+    sourceLanguage: nextSession.sourceLanguage
   });
 
   return { ok: true, session: activeSession };
@@ -96,7 +114,7 @@ async function stopSession() {
       sourceLanguage: activeSession.sourceLanguage
     });
   }
-  activeSession = { ...activeSession, running: false };
+  await setActiveSession({ running: false });
   return { ok: true, session: activeSession };
 }
 
@@ -110,7 +128,7 @@ async function savePhrases(phrases) {
     throw new Error(await response.text());
   }
   const payload = await response.json();
-  activeSession = { ...activeSession, phraseId: payload.phrase_id };
+  await setActiveSession({ phraseId: payload.phrase_id });
   return { ok: true, phraseId: payload.phrase_id, count: payload.count };
 }
 
@@ -143,17 +161,16 @@ async function relaySubtitle(event) {
 
 async function updateOffscreenState(state) {
   if (typeof state?.running === "boolean") {
-    activeSession = { ...activeSession, running: state.running };
+    await setActiveSession({ running: state.running });
   }
   return { ok: true, session: activeSession };
 }
 
 async function handleOffscreenError(error) {
-  activeSession = {
-    ...activeSession,
+  await setActiveSession({
     running: false,
     lastError: error?.message || String(error)
-  };
+  });
   if (activeSession.tabId) {
     await sendToTab(activeSession.tabId, {
       type: MESSAGE.SESSION_STATE,
@@ -174,6 +191,38 @@ async function fetchHealth() {
   } catch (error) {
     return { ok: false, error: error.message || String(error) };
   }
+}
+
+async function restoreState() {
+  const stored = await chrome.storage.session.get([STORAGE_KEYS.session]).catch(() => ({}));
+  activeSession = normalizeSession(stored[STORAGE_KEYS.session]);
+  await reconcileSessionWithOffscreen();
+}
+
+async function setActiveSession(patch) {
+  activeSession = normalizeSession({
+    ...activeSession,
+    ...patch
+  });
+  await chrome.storage.session.set({ [STORAGE_KEYS.session]: activeSession }).catch(() => undefined);
+}
+
+async function reconcileSessionWithOffscreen() {
+  if (activeSession.running && !(await hasOffscreenDocument())) {
+    await setActiveSession({ running: false });
+  }
+}
+
+async function persistHealth(health) {
+  const cached = cacheHealthPayload(health);
+  if (cached) {
+    await chrome.storage.session.set({ [STORAGE_KEYS.health]: cached }).catch(() => undefined);
+  }
+}
+
+async function readStoredHealth() {
+  const stored = await chrome.storage.session.get([STORAGE_KEYS.health]).catch(() => ({}));
+  return stored[STORAGE_KEYS.health] || null;
 }
 
 async function getActiveTab() {

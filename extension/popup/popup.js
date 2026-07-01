@@ -1,4 +1,4 @@
-import { DEFAULT_PHRASE_WEIGHT, MESSAGE, SOURCE_LANGUAGES } from "../shared/constants.js";
+import { BACKEND_HTTP, DEFAULT_PHRASE_WEIGHT, MESSAGE, SOURCE_LANGUAGES } from "../shared/constants.js";
 
 const els = {
   serviceStatus: document.querySelector("#serviceStatus"),
@@ -61,11 +61,25 @@ async function refreshStatus() {
   running = Boolean(response.session?.running);
   renderSession();
 
-  if (response.health?.ok) {
-    els.serviceStatus.textContent = `本地服务已连接 · ${response.health.model}`;
+  const health = response.health?.ok ? response.health : await fetchPopupHealth();
+
+  if (health?.ok) {
+    els.serviceStatus.textContent = `本地服务已连接 · ${health.model}`;
   } else {
     els.serviceStatus.textContent = "本地服务未连接";
     setMessage("请先启动 127.0.0.1:8765 后端服务。", true);
+  }
+}
+
+async function fetchPopupHealth() {
+  try {
+    const response = await fetch(`${BACKEND_HTTP}/health`, { cache: "no-store" });
+    if (!response.ok) {
+      return { ok: false, error: await response.text() };
+    }
+    return await response.json();
+  } catch (error) {
+    return { ok: false, error: error.message || String(error) };
   }
 }
 
@@ -191,4 +205,3 @@ function setMessage(message, isError = false) {
 function sendRuntime(message) {
   return chrome.runtime.sendMessage(message);
 }
-
