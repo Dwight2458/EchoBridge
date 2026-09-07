@@ -27,22 +27,34 @@ async function handleMessage(message) {
   return { ok: true };
 }
 
-async function startCapture({ streamId, sourceLanguage, phraseId }) {
+async function startCapture({ streamId, sourceLanguage, phraseId, isTesting }) {
+  console.log("[Offscreen] startCapture invoked. streamId:", streamId, "isTesting:", isTesting);
   await stopCapture();
 
-  mediaStream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      mandatory: {
-        chromeMediaSource: "tab",
-        chromeMediaSourceId: streamId
-      }
-    },
-    video: false
-  });
+  if (isTesting) {
+    console.log("[Offscreen] Testing mode active. Mocking mediaStream...");
+    const ctx = new AudioContext();
+    const dest = ctx.createMediaStreamDestination();
+    mediaStream = dest.stream;
+  } else {
+    console.log("[Offscreen] Normal mode. Calling getUserMedia...");
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        mandatory: {
+          chromeMediaSource: "tab",
+          chromeMediaSourceId: streamId
+        }
+      },
+      video: false
+    });
+  }
+  console.log("[Offscreen] mediaStream obtained successfully.");
 
+  console.log("[Offscreen] Connecting to WebSocket:", BACKEND_WS);
   websocket = new WebSocket(BACKEND_WS);
   websocket.binaryType = "arraybuffer";
   await waitForSocketOpen(websocket);
+  console.log("[Offscreen] WebSocket connection open. Sending start frame...");
   websocket.send(JSON.stringify({
     type: "start",
     source_language: sourceLanguage || "auto",
@@ -50,12 +62,13 @@ async function startCapture({ streamId, sourceLanguage, phraseId }) {
     phrase_id: phraseId || null
   }));
 
-  websocket.addEventListener("message", (event) => {
+  websocket.addEventListener("message", async (event) => {
     const payload = JSON.parse(event.data);
     if (payload.type === "subtitle") {
       chrome.runtime.sendMessage({ type: MESSAGE.SUBTITLE_EVENT, event: payload });
     } else if (payload.type === "error") {
       reportError(payload);
+      await stopCapture();
     }
   });
   websocket.addEventListener("close", () => {
@@ -134,4 +147,3 @@ function reportError(error) {
     }
   });
 }
-

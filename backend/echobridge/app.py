@@ -4,7 +4,7 @@ import asyncio
 import json
 from typing import Literal
 
-from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import PlainTextResponse
 
 from .config import DEFAULT_MODEL, DEFAULT_TARGET_LANGUAGE, load_dashscope_config, validate_source_language
@@ -28,8 +28,25 @@ async def health() -> dict[str, str | bool]:
     }
 
 
+@app.get("/ready")
+async def readiness(response: Response) -> dict[str, str | bool]:
+    try:
+        load_dashscope_config()
+    except (FileNotFoundError, ValueError):
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {
+            "ok": False,
+            "service": "EchoBridge",
+            "reason": "dashscope_not_configured",
+        }
+    return {"ok": True, "service": "EchoBridge"}
+
+
 @app.post("/v1/phrases", response_model=PhraseResponse)
 async def upsert_phrases(payload: PhraseRequest) -> PhraseResponse:
+    import os
+    if os.environ.get("ECHOBRIDGE_MOCK_GUMMY") == "1":
+        return PhraseResponse(phrase_id="mock-phrase-id", count=len(payload.phrases))
     config = load_dashscope_config()
     phrase_id = phrase_service.upsert(payload.phrases, config)
     return PhraseResponse(phrase_id=phrase_id, count=len(payload.phrases))
@@ -70,7 +87,14 @@ async def websocket_session(websocket: WebSocket) -> None:
             return
 
         history_store.reset()
-        session = GummySession(
+        import os
+        from .gummy import MockGummySession
+
+        session_class = GummySession
+        if os.environ.get("ECHOBRIDGE_MOCK_GUMMY") == "1":
+            session_class = MockGummySession
+
+        session = session_class(
             options=SessionOptions(
                 source_language=start_message.source_language,
                 target_language=start_message.target_language,

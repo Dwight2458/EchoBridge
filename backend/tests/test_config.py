@@ -64,6 +64,31 @@ def test_load_dashscope_config_reads_env_local_file(tmp_path: Path, monkeypatch:
     assert config.openai_compatible_url == "https://compatible.example.com"
 
 
+def test_load_dashscope_config_uses_environment_without_env_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing_path = tmp_path / ".env.local"
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-container1234567890")
+    monkeypatch.setenv("DASHSCOPE_WORKSPACE_ID", "ws-container")
+
+    config = load_dashscope_config(env_path=missing_path)
+
+    assert config.api_key == "sk-container1234567890"
+    assert config.workspace_id == "ws-container"
+
+
+def test_load_dashscope_config_requires_api_key_when_all_sources_are_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("ECHOBRIDGE_DASHSCOPE_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
+        load_dashscope_config(env_path=tmp_path / ".env.local")
+
+
 def test_read_key_csv_extracts_named_fields(tmp_path: Path) -> None:
     path = tmp_path / "key.csv"
     path.write_text(

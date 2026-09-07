@@ -182,8 +182,15 @@ input:focus {
 .actions,
 .export-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.export-grid {
+  grid-template-columns: 1fr 1fr;
 }
 
 button.primary,
@@ -222,4 +229,3 @@ button:disabled {
 .message.error {
   color: #b91c1c;
 }
-

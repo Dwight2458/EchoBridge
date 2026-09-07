@@ -1,4 +1,5 @@
 import { BACKEND_HTTP, DEFAULT_PHRASE_WEIGHT, MESSAGE, SOURCE_LANGUAGES } from "../shared/constants.js";
+import { getSessionErrorMessage } from "../shared/runtime-state.js";
 
 const els = {
   serviceStatus: document.querySelector("#serviceStatus"),
@@ -11,6 +12,7 @@ const els = {
   savePhrases: document.querySelector("#savePhrases"),
   startButton: document.querySelector("#startButton"),
   stopButton: document.querySelector("#stopButton"),
+  clearSubtitles: document.querySelector("#clearSubtitles"),
   exportJsonl: document.querySelector("#exportJsonl"),
   exportSrt: document.querySelector("#exportSrt"),
   message: document.querySelector("#message")
@@ -40,6 +42,12 @@ async function init() {
 }
 
 function bindEvents() {
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type !== MESSAGE.SESSION_UPDATED) {
+      return;
+    }
+    applySession(message.session);
+  });
   els.sourceLanguage.addEventListener("change", () => {
     chrome.storage.local.set({ sourceLanguage: els.sourceLanguage.value });
   });
@@ -47,6 +55,7 @@ function bindEvents() {
   els.savePhrases.addEventListener("click", savePhrases);
   els.startButton.addEventListener("click", startSession);
   els.stopButton.addEventListener("click", stopSession);
+  els.clearSubtitles.addEventListener("click", clearSubtitles);
   els.exportJsonl.addEventListener("click", () => exportHistory("jsonl"));
   els.exportSrt.addEventListener("click", () => exportHistory("srt"));
 }
@@ -58,8 +67,8 @@ async function refreshStatus() {
     return;
   }
 
-  running = Boolean(response.session?.running);
-  renderSession();
+  applySession(response.session, false);
+  const sessionError = getSessionErrorMessage(response.session);
 
   const health = response.health?.ok ? response.health : await fetchPopupHealth();
 
@@ -68,6 +77,10 @@ async function refreshStatus() {
   } else {
     els.serviceStatus.textContent = "本地服务未连接";
     setMessage("请先启动 127.0.0.1:8765 后端服务。", true);
+  }
+
+  if (sessionError) {
+    setMessage(sessionError, true);
   }
 }
 
@@ -131,9 +144,7 @@ async function startSession() {
     setMessage(response.error || "启动失败。", true);
     return;
   }
-  running = true;
-  renderSession();
-  setMessage("字幕已开始。");
+  applySession(response.session);
 }
 
 async function stopSession() {
@@ -145,6 +156,15 @@ async function stopSession() {
   running = false;
   renderSession();
   setMessage("字幕已停止。");
+}
+
+async function clearSubtitles() {
+  const response = await sendRuntime({ type: MESSAGE.POPUP_CLEAR_SUBTITLES });
+  if (!response.ok) {
+    setMessage(response.error || "关闭字幕失败。", true);
+    return;
+  }
+  setMessage("字幕已关闭。");
 }
 
 async function exportHistory(format) {
@@ -185,6 +205,19 @@ function renderSession() {
   els.sessionBadge.classList.toggle("running", running);
   els.startButton.disabled = running;
   els.stopButton.disabled = !running;
+}
+
+function applySession(session, announce = true) {
+  const wasRunning = running;
+  running = Boolean(session?.running);
+  renderSession();
+
+  const sessionError = getSessionErrorMessage(session);
+  if (sessionError) {
+    setMessage(sessionError, true);
+  } else if (announce && running && !wasRunning) {
+    setMessage("字幕已开始。");
+  }
 }
 
 function persistPhrases() {

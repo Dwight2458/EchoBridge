@@ -19,6 +19,26 @@ export function normalizeSession(session) {
   };
 }
 
+export function reconcileSessionWithOffscreenProbe(session, hasOffscreenDocument) {
+  return normalizeSession(session);
+}
+
+export function getSessionErrorMessage(session) {
+  const normalized = normalizeSession(session);
+  return !normalized.running && normalized.lastError ? normalized.lastError : null;
+}
+
+export function getStartCapturePlan(session, activeTabId, hasOffscreenDocument) {
+  const normalized = normalizeSession(session);
+  if (normalized.running) {
+    return "reuse";
+  }
+  if (hasOffscreenDocument) {
+    return "restart";
+  }
+  return "start";
+}
+
 export function cacheHealthPayload(health, checkedAt = Date.now()) {
   if (!health?.ok) {
     return null;

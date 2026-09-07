@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 
 import {
   cacheHealthPayload,
+  getSessionErrorMessage,
+  getStartCapturePlan,
   normalizeSession,
+  reconcileSessionWithOffscreenProbe,
   resolveHealthStatus
 } from "../shared/runtime-state.js";
 
@@ -17,6 +20,14 @@ test("normalizeSession restores missing service worker state safely", () => {
   });
 
   assert.equal(normalizeSession({ running: true, tabId: "42" }).tabId, null);
+});
+
+test("getSessionErrorMessage restores the last backend failure for a reopened popup", () => {
+  assert.equal(
+    getSessionErrorMessage({ running: false, lastError: "Gummy 免费额度已用完。" }),
+    "Gummy 免费额度已用完。"
+  );
+  assert.equal(getSessionErrorMessage({ running: true, lastError: "stale" }), null);
 });
 
 test("resolveHealthStatus prefers live backend health", () => {
@@ -90,4 +101,49 @@ test("resolveHealthStatus reports disconnected after cache expires", () => {
 
   assert.equal(health.ok, false);
   assert.equal(health.error, "Failed to fetch");
+});
+
+test("reconcileSessionWithOffscreenProbe preserves running sessions after popup closes", () => {
+  const session = normalizeSession({
+    running: true,
+    tabId: 42,
+    sourceLanguage: "en"
+  });
+
+  assert.deepEqual(reconcileSessionWithOffscreenProbe(session, false), session);
+});
+
+test("reconcileSessionWithOffscreenProbe keeps explicit stopped sessions stopped", () => {
+  const session = normalizeSession({
+    running: false,
+    tabId: 42,
+    sourceLanguage: "en"
+  });
+
+  assert.deepEqual(reconcileSessionWithOffscreenProbe(session, true), session);
+});
+
+test("getStartCapturePlan reuses an already running session", () => {
+  const session = normalizeSession({
+    running: true,
+    tabId: 42,
+    sourceLanguage: "en"
+  });
+
+  assert.equal(getStartCapturePlan(session, 42, true), "reuse");
+  assert.equal(getStartCapturePlan(session, 99, true), "reuse");
+});
+
+test("getStartCapturePlan releases stale offscreen capture before starting", () => {
+  const session = normalizeSession({
+    running: false,
+    tabId: 42,
+    sourceLanguage: "en"
+  });
+
+  assert.equal(getStartCapturePlan(session, 42, true), "restart");
+});
+
+test("getStartCapturePlan starts directly when no stream is active", () => {
+  assert.equal(getStartCapturePlan(normalizeSession(), 42, false), "start");
 });

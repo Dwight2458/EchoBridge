@@ -49,6 +49,16 @@
   font-weight: 600;
 }
 
+.echobridge-error .echobridge-label,
+.echobridge-error .echobridge-text {
+  color: #fecaca;
+}
+
+.echobridge-error .echobridge-text {
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .echobridge-source {
   color: rgba(226, 232, 240, 0.72);
   font-size: 12px;
@@ -70,4 +80,3 @@
     padding: 10px 12px;
   }
 }
-

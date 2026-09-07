@@ -2,7 +2,9 @@ import { BACKEND_HTTP, MESSAGE } from "./shared/constants.js";
 import {
   DEFAULT_SESSION,
   cacheHealthPayload,
+  getStartCapturePlan,
   normalizeSession,
+  reconcileSessionWithOffscreenProbe,
   resolveHealthStatus
 } from "./shared/runtime-state.js";
 import { makeExportFilename } from "./shared/subtitle-state.js";
@@ -37,6 +39,8 @@ async function handleMessage(message, sender) {
       return startSession(message);
     case MESSAGE.POPUP_STOP:
       return stopSession();
+    case MESSAGE.POPUP_CLEAR_SUBTITLES:
+      return clearSubtitles();
     case MESSAGE.POPUP_SAVE_PHRASES:
       return savePhrases(message.phrases || []);
     case MESSAGE.POPUP_EXPORT_HISTORY:
@@ -71,15 +75,49 @@ async function getStatus() {
 }
 
 async function startSession(message) {
+  console.log("[SW] startSession invoked. Finding active tab...");
   const tab = await getActiveTab();
   if (!tab?.id) {
+    console.error("[SW] No active tab found!");
     throw new Error("没有找到当前标签页。");
   }
+  console.log("[SW] Selected tab for capture:", tab.id, tab.url);
 
+  console.log("[SW] Injecting content script...");
   await ensureContentScript(tab.id);
+  const hasOffscreen = await hasOffscreenDocument();
+  const startPlan = getStartCapturePlan(activeSession, tab.id, hasOffscreen);
+  console.log("[SW] startPlan:", startPlan, "hasOffscreen:", hasOffscreen);
+
+  if (startPlan === "reuse") {
+    const tabId = activeSession.tabId || tab.id;
+    console.log("[SW] Reusing active session on tab:", tabId);
+    await sendToTab(tabId, {
+      type: MESSAGE.SESSION_STATE,
+      running: true,
+      sourceLanguage: activeSession.sourceLanguage
+    });
+    return { ok: true, session: activeSession, reused: true };
+  }
+
+  if (startPlan === "restart") {
+    console.log("[SW] Restarting offscreen capture...");
+    await stopOffscreenCapture();
+  }
+
+  console.log("[SW] Creating offscreen document...");
   await ensureOffscreenDocument();
 
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+  let streamId;
+  const stored = await chrome.storage.local.get(["isTesting"]);
+  if (stored.isTesting) {
+    console.log("[SW] Testing mode active, using mock-stream-id");
+    streamId = "mock-stream-id";
+  } else {
+    console.log("[SW] Normal mode active, calling chrome.tabCapture.getMediaStreamId");
+    streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+  }
+  console.log("[SW] streamId obtained:", streamId);
   const nextSession = normalizeSession({
     running: true,
     tabId: tab.id,
@@ -88,14 +126,36 @@ async function startSession(message) {
     lastError: null
   });
 
-  await chrome.runtime.sendMessage({
+  await setActiveSession(nextSession);
+
+  console.log("[SW] Sending OFFSCREEN_START message...");
+  const offscreenResponse = await chrome.runtime.sendMessage({
     type: MESSAGE.OFFSCREEN_START,
     streamId,
     sourceLanguage: nextSession.sourceLanguage,
-    phraseId: nextSession.phraseId
+    phraseId: nextSession.phraseId,
+    isTesting: stored.isTesting
+  }).catch((err) => {
+    console.error("[SW] Failed to send OFFSCREEN_START:", err);
+    return { ok: false, error: err.message };
   });
-  await setActiveSession(nextSession);
+  console.log("[SW] OFFSCREEN_START response:", offscreenResponse);
 
+  if (!offscreenResponse?.ok) {
+    const errorMessage = offscreenResponse?.error || "字幕采集启动失败。";
+    await setActiveSession({ running: false, lastError: errorMessage });
+    throw new Error(errorMessage);
+  }
+
+  if (!activeSession.running) {
+    return {
+      ok: false,
+      error: activeSession.lastError || "字幕会话启动后立即终止。",
+      session: activeSession
+    };
+  }
+
+  console.log("[SW] Relaying SESSION_STATE to tab:", tab.id);
   await sendToTab(tab.id, {
     type: MESSAGE.SESSION_STATE,
     running: true,
@@ -106,7 +166,7 @@ async function startSession(message) {
 }
 
 async function stopSession() {
-  await chrome.runtime.sendMessage({ type: MESSAGE.OFFSCREEN_STOP }).catch(() => undefined);
+  await stopOffscreenCapture();
   if (activeSession.tabId) {
     await sendToTab(activeSession.tabId, {
       type: MESSAGE.SESSION_STATE,
@@ -116,6 +176,19 @@ async function stopSession() {
   }
   await setActiveSession({ running: false });
   return { ok: true, session: activeSession };
+}
+
+async function stopOffscreenCapture() {
+  await chrome.runtime.sendMessage({ type: MESSAGE.OFFSCREEN_STOP }).catch(() => undefined);
+}
+
+async function clearSubtitles() {
+  const tabId = activeSession.tabId || (await getActiveTab())?.id;
+  if (tabId) {
+    await ensureContentScript(tabId);
+    await sendToTab(tabId, { type: MESSAGE.CLEAR_SUBTITLES });
+  }
+  return { ok: true };
 }
 
 async function savePhrases(phrases) {
@@ -196,7 +269,6 @@ async function fetchHealth() {
 async function restoreState() {
   const stored = await chrome.storage.session.get([STORAGE_KEYS.session]).catch(() => ({}));
   activeSession = normalizeSession(stored[STORAGE_KEYS.session]);
-  await reconcileSessionWithOffscreen();
 }
 
 async function setActiveSession(patch) {
@@ -205,12 +277,14 @@ async function setActiveSession(patch) {
     ...patch
   });
   await chrome.storage.session.set({ [STORAGE_KEYS.session]: activeSession }).catch(() => undefined);
+  await chrome.runtime.sendMessage({
+    type: MESSAGE.SESSION_UPDATED,
+    session: activeSession
+  }).catch(() => undefined);
 }
 
 async function reconcileSessionWithOffscreen() {
-  if (activeSession.running && !(await hasOffscreenDocument())) {
-    await setActiveSession({ running: false });
-  }
+  activeSession = reconcileSessionWithOffscreenProbe(activeSession, await hasOffscreenDocument());
 }
 
 async function persistHealth(health) {
@@ -226,19 +300,30 @@ async function readStoredHealth() {
 }
 
 async function getActiveTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tabs[0];
+  const tabs = await chrome.tabs.query({ active: true });
+  const webTab = tabs.find((t) => t.url && (t.url.startsWith("http://") || t.url.startsWith("https://")));
+  if (webTab) {
+    return webTab;
+  }
+  const allTabs = await chrome.tabs.query({});
+  const anyWebTab = allTabs.find((t) => t.url && (t.url.startsWith("http://") || t.url.startsWith("https://")));
+  if (anyWebTab) {
+    return anyWebTab;
+  }
+  const currentTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return currentTabs[0];
 }
 
 async function ensureContentScript(tabId) {
+  console.log("[SW] ensureContentScript executing script/CSS injection for tab:", tabId);
   await chrome.scripting.insertCSS({
     target: { tabId },
     files: ["content/subtitle-overlay.css"]
-  }).catch(() => undefined);
+  }).catch((err) => console.error("[SW] insertCSS failed:", err));
   await chrome.scripting.executeScript({
     target: { tabId },
     files: ["content/subtitle-overlay.js"]
-  }).catch(() => undefined);
+  }).catch((err) => console.error("[SW] executeScript failed:", err));
 }
 
 async function ensureOffscreenDocument() {

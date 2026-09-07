@@ -1,0 +1,16 @@
+.git
+.gitignore
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+coverage
+dist
+node_modules
+extension
+*.csv
+*.log
+.env*
+!.env.example
+docs
+backend/tests

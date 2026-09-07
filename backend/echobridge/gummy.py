@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 
 from .audio import wav_stream_header
@@ -46,13 +47,7 @@ class GummyCallback:
         return None
 
     def on_error(self, message) -> None:
-        self._put(
-            ErrorEvent(
-                code="gummy_error",
-                message=str(message),
-                recoverable=False,
-            ),
-        )
+        self._put(build_gummy_error_event(message))
 
     def on_event(self, request_id, transcription_result, translation_result, usage) -> None:
         event = build_subtitle_event(
@@ -82,6 +77,7 @@ class GummySession:
         self.events: asyncio.Queue[SubtitleEvent | ErrorEvent] = asyncio.Queue()
         self._recognizer = None
         self._started = False
+        self._header_sent = False
 
     async def start(self) -> None:
         source_language = validate_source_language(self.options.source_language)
@@ -131,22 +127,30 @@ class GummySession:
         )
         start_kwargs = {"phrase_id": self.options.phrase_id} if self.options.phrase_id else {}
         self._recognizer.start(**start_kwargs)
-        self._recognizer.send_audio_frame(wav_stream_header(DEFAULT_SAMPLE_RATE))
         self._started = True
+        self._header_sent = False
 
     async def send_audio(self, frame: bytes) -> None:
         if not self._started or self._recognizer is None:
             raise RuntimeError("Gummy session has not started.")
         if frame:
+            if not self._header_sent:
+                self._recognizer.send_audio_frame(wav_stream_header(DEFAULT_SAMPLE_RATE))
+                self._header_sent = True
             self._recognizer.send_audio_frame(frame)
 
     async def stop(self) -> None:
         if not self._started or self._recognizer is None:
             return
         try:
-            self._recognizer.stop()
+            try:
+                self._recognizer.stop()
+            except Exception as exc:
+                if exc.__class__.__name__ != "InvalidParameter" or "has stopped" not in str(exc):
+                    raise
         finally:
             self._started = False
+            self._header_sent = False
 
 
 def build_subtitle_event(
@@ -177,6 +181,44 @@ def build_subtitle_event(
     )
 
 
+def build_gummy_error_event(message) -> ErrorEvent:
+    payload = _parse_gummy_error(message)
+    upstream_code = str(payload.get("code") or "")
+    upstream_message = str(payload.get("message") or message)
+
+    if upstream_code == "AllocationQuota.FreeTierOnly":
+        return ErrorEvent(
+            code="gummy_quota_exhausted",
+            message=(
+                "Gummy 免费额度已用完。请在阿里云百炼控制台完成付费信息，并关闭"
+                "“仅使用免费额度”模式；如果 API Key 属于工作空间，还需配置 "
+                "DASHSCOPE_WORKSPACE_ID。"
+            ),
+            recoverable=False,
+        )
+
+    return ErrorEvent(
+        code="gummy_error",
+        message=upstream_message,
+        recoverable=False,
+    )
+
+
+def _parse_gummy_error(message) -> dict:
+    if isinstance(message, dict):
+        return message
+    if isinstance(message, str):
+        try:
+            payload = json.loads(message)
+        except json.JSONDecodeError:
+            return {}
+        return payload if isinstance(payload, dict) else {}
+    return {
+        "code": getattr(message, "code", None),
+        "message": getattr(message, "message", None),
+    }
+
+
 def _pick_translation(translation_result, target_language: str):
     if translation_result is None:
         return None
@@ -196,3 +238,67 @@ def _pick_translation(translation_result, target_language: str):
         if translation is not None:
             return translation
     return None
+
+
+class MockGummySession:
+    def __init__(
+        self,
+        options: SessionOptions,
+        config: DashScopeConfig,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
+        self.options = options
+        self.config = config
+        self.loop = loop or asyncio.get_event_loop()
+        self.events: asyncio.Queue[SubtitleEvent | ErrorEvent] = asyncio.Queue()
+        self._started = False
+        self._task = None
+
+    async def start(self) -> None:
+        self._started = True
+        self._task = asyncio.create_task(self._simulate_events())
+
+    async def send_audio(self, frame: bytes) -> None:
+        pass
+
+    async def stop(self) -> None:
+        self._started = False
+        if self._task:
+            self._task.cancel()
+            self._task = None
+
+    async def _simulate_events(self) -> None:
+        try:
+            # Wait 1 second, then send partial translation
+            await asyncio.sleep(1.0)
+            if not self._started:
+                return
+            await self.events.put(
+                SubtitleEvent(
+                    phase="partial",
+                    source_language=self.options.source_language,
+                    target_language="zh",
+                    source_text="Welcome to EchoBridge E2E test",
+                    target_text="欢迎来到 EchoBridge 端到端测试",
+                    request_id="mock-request-id-1",
+                    received_at=utc_now_iso(),
+                )
+            )
+
+            # Wait 1.5 seconds, then send final translation
+            await asyncio.sleep(1.5)
+            if not self._started:
+                return
+            await self.events.put(
+                SubtitleEvent(
+                    phase="final",
+                    source_language=self.options.source_language,
+                    target_language="zh",
+                    source_text="Welcome to EchoBridge E2E test.",
+                    target_text="欢迎来到 EchoBridge 端到端测试。",
+                    request_id="mock-request-id-1",
+                    received_at=utc_now_iso(),
+                )
+            )
+        except asyncio.CancelledError:
+            pass

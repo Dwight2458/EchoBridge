@@ -86,15 +86,17 @@ def read_env_local(path: Path = DEFAULT_ENV_LOCAL) -> dict[str, str]:
             raw_value = raw_value[1:-1]
         config[key] = raw_value
 
-    if not _get_config_value(config, "DASHSCOPE_API_KEY", "ECHOBRIDGE_DASHSCOPE_API_KEY", "apiKey"):
-        raise ValueError("Could not find DASHSCOPE_API_KEY/apiKey in .env.local.")
-
     return config
 
 
 def load_dashscope_config(env_path: Path = DEFAULT_ENV_LOCAL) -> DashScopeConfig:
-    raw = read_env_local(env_path)
+    raw = read_env_local(env_path) if env_path.exists() else {}
     api_key = _get_config_value(raw, "DASHSCOPE_API_KEY", "ECHOBRIDGE_DASHSCOPE_API_KEY", "apiKey")
+    if not api_key:
+        raise ValueError(
+            "DashScope API key is not configured. Set DASHSCOPE_API_KEY "
+            "or add it to the project-root .env.local file.",
+        )
     workspace_id = _get_config_value(raw, "DASHSCOPE_WORKSPACE_ID", "ECHOBRIDGE_WORKSPACE_ID", "workspaceId")
     dashscope_url = _get_config_value(raw, "DASHSCOPE_BASE_HTTP_API_URL", "dashScope")
     openai_compatible_url = _get_config_value(raw, "DASHSCOPE_BASE_COMPATIBLE_API_URL", "openAiCompatible")
@@ -106,7 +108,7 @@ def load_dashscope_config(env_path: Path = DEFAULT_ENV_LOCAL) -> DashScopeConfig
     api_host = api_host.strip("/") or None
 
     return DashScopeConfig(
-        api_key=api_key or "",
+        api_key=api_key,
         workspace_id=workspace_id or None,
         dashscope_url=dashscope_url or None,
         openai_compatible_url=openai_compatible_url or None,
